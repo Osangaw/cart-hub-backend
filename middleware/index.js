@@ -9,8 +9,7 @@ exports.auth = (req, res, next) => {
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    req.user = decoded;  
+    req.user = decoded;
     next();
   } catch (error) {
     console.log(error);
@@ -23,5 +22,15 @@ exports.isAdmin = (req, res, next) => {
     next();
   } else {
     return res.status(403).json({ message: "Access denied. Admins only." });
+  }
+};
+
+exports.isSellerOrAdmin = (req, res, next) => {
+  if (req.user && (req.user.role === "seller" || req.user.role === "admin")) {
+    next();
+  } else {
+    return res
+      .status(403)
+      .json({ message: "Access denied. Seller or Admin account required." });
   }
 };

@@ -2,6 +2,11 @@ const mongoose = require("mongoose");
 
 const productSchema = new mongoose.Schema(
   {
+    seller: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
     name: {
       type: String,
       required: true,
@@ -17,8 +22,22 @@ const productSchema = new mongoose.Schema(
     },
     category: {
       type: String,
-      enum: ['electronics', 'fashion', 'home', 'beauty', 'sports', 'toys', 'books', 'automotive', 'grocery', 'other'],
-      default: 'other'
+      enum: [
+        "electronics",
+        "fashion",
+        "home",
+        "beauty",
+        "sports",
+        "toys",
+        "books",
+        "automotive",
+        "grocery",
+        "accessories",
+        "other",
+
+
+      ],
+      default: "other",
     },
     quantity: {
       type: Number,
@@ -26,14 +45,14 @@ const productSchema = new mongoose.Schema(
     },
     image: {
       type: String,
-      trim: true
+      trim: true,
     },
     images: [
       {
         img: { type: String, required: true },
-        public_id: { type: String } // Store this to delete from Cloudinary later
-      }
-    ]
+        public_id: { type: String },
+      },
+    ],
   },
   { timestamps: true }
 );

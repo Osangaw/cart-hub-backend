@@ -6,86 +6,174 @@ const sendEmail = require("../util/mailService");
 
 const generateToken = (user) => {
   return jwt.sign(
-    { id: user._id, email: user.email, role: user.role},   
+    { id: user._id, email: user.email, role: user.role },
     process.env.JWT_SECRET,
     { expiresIn: "7d" }
   );
 };
+
 function randomNumber() {
-      return Math.floor(100000 + Math.random() * 900000);
-    }
+  return Math.floor(100000 + Math.random() * 900000);
+}
 
 exports.signUp = async (req, res) => {
   try {
-    const { name, email, phoneNumber, password, role } = req.body;
+    const {
+      name,
+      email,
+      phoneNumber,
+      password,
+      role,
+      storeName,
+      storeDescription,
+    } = req.body;
+
     if (!name || !email || !phoneNumber || !password) {
-            console.log("validation error");
       return res.status(400).json({ message: "All fields are required" });
-      
     }
-    const existingUser = await User.findOne({ email });
+
+    // Security: Only allow 'user' or 'seller' during self-registration (never 'admin')
+    const assignedRole = role === "seller" ? "seller" : "user";
+
+    if (assignedRole === "seller" && !storeName?.trim()) {
+      return res
+        .status(400)
+        .json({ message: "Store name is required for seller accounts" });
+    }
+
+    const existingUser = await User.findOne({
+      $or: [{ email: email.toLowerCase().trim() }, { phoneNumber: String(phoneNumber).trim() }],
+    });
+
     if (existingUser) {
       return res
         .status(400)
-        .json({ message: `User already exists with email ${email}` });
+        .json({ message: "An account with this email or phone number already exists" });
     }
+
+    if (assignedRole === "seller") {
+      const existingStore = await User.findOne({
+        "sellerProfile.storeName": new RegExp(`^${storeName.trim()}$`, "i"),
+      });
+      if (existingStore) {
+        return res
+          .status(400)
+          .json({ message: "That store name is already taken. Please choose another." });
+      }
+    }
+
     const salt = await bcrypt.genSalt(10);
     const encryptedPassword = await bcrypt.hash(password, salt);
 
     const newUser = new User({
-      name,
-      email,
-      phoneNumber,
+      name: name.trim(),
+      email: email.toLowerCase().trim(),
+      phoneNumber: String(phoneNumber).trim(),
       password: encryptedPassword,
-      role,
+      role: assignedRole,
+      sellerProfile:
+        assignedRole === "seller"
+          ? {
+              storeName: storeName.trim(),
+              storeDescription: storeDescription?.trim() || "",
+              isApproved: true,
+            }
+          : undefined,
     });
-    // try {
-    //   const otp = randomNumber();
-    //   const token = new Token({ email, token: otp });
-    //  await sendEmail(email, otp);
-    //   await token.save();
-    //   console.log("email sent", otp);
-    // } catch (err) {
-    //   console.log("error in sending mail", err);
-    // }
-    await newUser.save();
-    console.log("user data:", newUser);
 
-    res.status(201).json({ message: "User registered successfully" });
+    await newUser.save();
+
+    return res.status(201).json({
+      message:
+        assignedRole === "seller"
+          ? "Seller account registered successfully"
+          : "User registered successfully",
+    });
   } catch (e) {
     console.log("Error while signing up", e);
+    return res.status(500).json({ message: "Internal Server Error" });
   }
 };
-
 
 exports.signIn = async (req, res) => {
   try {
     const { email, password } = req.body;
-    console.log("email", email);
 
-    const user = await User.findOne({ email: email });
-    
+    const user = await User.findOne({ email: email?.toLowerCase().trim() });
     if (!user) {
-      return res.status(400).json({ message: `User with ${email} does not exist` });
+      return res
+        .status(400)
+        .json({ message: `User with ${email} does not exist` });
     }
 
     const result = await bcrypt.compare(password, user.password);
-    console.log('password check result:', result); // This is printing 'false' right now
-    
-    if (result) {
-        const token = generateToken(user);
-        return res.status(200).json({ 
-            message: "user was able to sign in successfully", 
-            user: user, 
-            token: token
-        });
-    } else {
-       
-        return res.status(400).json({ message: "Invalid Password" });
+    if (!result) {
+      return res.status(400).json({ message: "Invalid Password" });
     }
-    
+
+    const token = generateToken(user);
+
+    // Strip password hash before sending user object to Redux/localStorage
+    const safeUser = user.toObject();
+    delete safeUser.password;
+
+    return res.status(200).json({
+      message: "User signed in successfully",
+      user: safeUser,
+      token,
+    });
   } catch (err) {
-    console.log("unable to sign in ", err);
+    console.log("Unable to sign in", err);
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+};
+
+// Upgrade an existing Buyer ('user') account into a Vendor ('seller')
+exports.becomeSeller = async (req, res) => {
+  try {
+    const userId = req.user.id || req.user._id;
+    const { storeName, storeDescription } = req.body;
+
+    if (!storeName || !storeName.trim()) {
+      return res.status(400).json({ message: "Store name is required" });
+    }
+
+    const storeTaken = await User.findOne({
+      _id: { $ne: userId },
+      "sellerProfile.storeName": new RegExp(`^${storeName.trim()}$`, "i"),
+    });
+    if (storeTaken) {
+      return res
+        .status(400)
+        .json({ message: "That store name is already in use" });
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(
+      userId,
+      {
+        role: "seller",
+        sellerProfile: {
+          storeName: storeName.trim(),
+          storeDescription: storeDescription?.trim() || "",
+          isApproved: true,
+        },
+      },
+      { new: true }
+    ).select("-password");
+
+    if (!updatedUser) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const token = generateToken(updatedUser);
+
+    return res.status(200).json({
+      message: "Your store is now active!",
+      user: updatedUser,
+      token,
+    });
+  } catch (err) {
+    console.log("Become Seller Error:", err);
     return res.status(500).json({ message: "Internal Server Error" });
   }
 };
@@ -93,99 +181,87 @@ exports.signIn = async (req, res) => {
 exports.verifyEmail = async (req, res) => {
   const { email, verifyToken } = req.body;
   try {
-    const user = await Token.findOne({ email });
-    if (!user) {
+    const tokenDoc = await Token.findOne({ email });
+    if (!tokenDoc) {
       return res
         .status(400)
         .json({ message: `User with ${email} does not exist` });
     }
-    const tokenCheck = user.token === verifyToken;
-    if (tokenCheck) {
-      console.log("email verified successfully");
-      const userr = await User.findOne({ email });
-      userr.isVerified = true;
-      const deleteToken = await Token.findOneAndDelete({ email });
-      await userr.save();
-      return res.status(200).json({ message: "email verified successfully" });
+
+    if (tokenDoc.token === verifyToken) {
+      const user = await User.findOne({ email });
+      user.isVerified = true;
+      await Token.findOneAndDelete({ email });
+      await user.save();
+      return res.status(200).json({ message: "Email verified successfully" });
     } else {
-      console.log("token verification failed");
-      return res.status(400).json({ message: "email verification failed" });
+      return res.status(400).json({ message: "Email verification failed" });
     }
   } catch (err) {
-    console.log("error in email verification", err);
-    return res.status(500).json({ message: "internal server error" });
+    console.log("Error in email verification", err);
+    return res.status(500).json({ message: "Internal server error" });
   }
 };
 
 exports.forgotPassword = async (req, res) => {
-    try {
-        const { email } = req.body; 
+  try {
+    const { email } = req.body;
 
-        // ✅ SAFETY CHECK: Does the user exist?
-        const user = await User.findOne({ email });
-        if (!user) {
-            return res.status(404).json({ message: "User with this email does not exist" });
-        }
-        // 2. Generate the Token
-        const otp = randomNumber(); 
-        console.log('t;', otp);
-        
-
-        // 3. Save it to DB (Delete old tokens first to prevent duplicates)
-        await Token.deleteMany({ email }); 
-        const newToken = new Token({ email, token: otp });
-        await newToken.save();
-
-        // 4. Send the Email with the correct Subject
-        // ✅ UPDATED: Added "Password Reset Request" so the user gets the right email layout
-        await sendEmail(email, otp, "Password Reset Request");
-
-        return res.status(200).json({ message: "OTP sent successfully" });
-
-    } catch (error) {
-        console.log("Forgot Password Error:", error);
-        return res.status(500).json({ message: "Something went wrong, please try again." });
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res
+        .status(404)
+        .json({ message: "User with this email does not exist" });
     }
+
+    const otp = randomNumber();
+    await Token.deleteMany({ email });
+    const newToken = new Token({ email, token: otp });
+    await newToken.save();
+
+    await sendEmail(email, otp, "Password Reset Request");
+
+    return res.status(200).json({ message: "OTP sent successfully" });
+  } catch (error) {
+    console.log("Forgot Password Error:", error);
+    return res
+      .status(500)
+      .json({ message: "Something went wrong, please try again." });
+  }
 };
 
 exports.resetPassword = async (req, res) => {
-    try {
-        // 1. Get ALL data
-        const { email, otp, newPassword } = req.body;
+  try {
+    const { email, otp, newPassword } = req.body;
 
-        if (!email || !otp || !newPassword) {
-            return res.status(400).json({ message: "All fields are required" });
-        }
-
-        // 2. Retrieve the Token from DB
-        const validToken = await Token.findOne({ email });
-
-        // 3. Validate: Does token exist? Does it match?
-        if (!validToken || validToken.token !== otp.toString()) {
-            return res.status(400).json({ message: "Invalid or expired OTP" });
-        }
-
-        // 4. Hash the new password
-        const salt = await bcrypt.genSalt(10);
-        const encryptedPassword = await bcrypt.hash(newPassword, salt);
-        
-        // 5. Update the User
-        const user = await User.findOneAndUpdate(
-            { email }, 
-            { password: encryptedPassword }
-        );
-
-        if (!user) {
-             return res.status(404).json({ message: "User not found" });
-        }
-
-        // 6. Delete Token (Cleanup)
-        await Token.findOneAndDelete({ email });
-
-        return res.status(200).json({ message: "Password Changed Successfully" });
-
-    } catch (error) {
-        console.log("Reset Password Error:", error);
-        return res.status(500).json({ message: "Something went wrong, please try again." });
+    if (!email || !otp || !newPassword) {
+      return res.status(400).json({ message: "All fields are required" });
     }
+
+    const validToken = await Token.findOne({ email });
+    if (!validToken || validToken.token !== otp.toString()) {
+      return res.status(400).json({ message: "Invalid or expired OTP" });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const encryptedPassword = await bcrypt.hash(newPassword, salt);
+
+    const user = await User.findOneAndUpdate(
+      { email },
+      { password: encryptedPassword }
+    );
+
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    await Token.findOneAndDelete({ email });
+
+    return res.status(200).json({ message: "Password Changed Successfully" });
+  } catch (error) {
+    console.log("Reset Password Error:", error);
+    return res
+      .status(500)
+      .json({ message: "Something went wrong, please try again." });
+  }
 };
