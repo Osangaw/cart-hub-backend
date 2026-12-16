@@ -20,7 +20,9 @@ exports.addOrder = async (req, res) => {
     const { totalAmount, items, addressId, paymentType, paymentInfo } = req.body;
 
     if (!items || items.length === 0) {
-      return res.status(400).json({ message: "Order must contain at least one item" });
+      return res
+        .status(400)
+        .json({ message: "Order must contain at least one item" });
     }
 
     // Define Status
@@ -208,6 +210,16 @@ exports.updateOrderStatus = async (req, res) => {
           .json({ message: "Only admins can cancel an entire order" });
       }
 
+      if (order.paymentStatus !== "cancelled") {
+        for (const item of order.items) {
+          if (item.itemStatus !== "cancelled" && item.productId) {
+            await Product.findByIdAndUpdate(item.productId, {
+              $inc: { quantity: Math.abs(Number(item.purchasedQty || 1)) },
+            });
+          }
+        }
+      }
+
       order.paymentStatus = "cancelled";
       order.items.forEach((item) => {
         item.itemStatus = "cancelled";
@@ -230,7 +242,7 @@ exports.updateOrderStatus = async (req, res) => {
       }
     });
 
-    // Advance orderStatus step once all active items have reached at least `type`
+    // Advance orderStatus steps sequentially once all active items reach `type`
     const targetRank = STAGE_RANK[type] || 1;
     const allItemsReachedStage = order.items.every(
       (item) =>
@@ -240,7 +252,8 @@ exports.updateOrderStatus = async (req, res) => {
 
     if (allItemsReachedStage) {
       order.orderStatus.forEach((step) => {
-        if (step.type === type) {
+        const stepRank = STAGE_RANK[step.type] || 1;
+        if (stepRank <= targetRank && !step.isCompleted) {
           step.isCompleted = true;
           step.date = new Date();
         }
@@ -271,6 +284,10 @@ exports.cancelOrder = async (req, res) => {
       return res.status(404).json({ error: "Order not found" });
     }
 
+    if (order.paymentStatus === "cancelled") {
+      return res.status(400).json({ error: "Order is already cancelled." });
+    }
+
     const isShipped = order.orderStatus.find(
       (status) =>
         (status.type === "shipped" || status.type === "delivered") &&
@@ -281,6 +298,15 @@ exports.cancelOrder = async (req, res) => {
       return res.status(400).json({
         error: "Cannot cancel order. It has already been shipped or delivered.",
       });
+    }
+
+    // Restock active items before marking cancelled
+    for (const item of order.items) {
+      if (item.itemStatus !== "cancelled" && item.productId) {
+        await Product.findByIdAndUpdate(item.productId, {
+          $inc: { quantity: Math.abs(Number(item.purchasedQty || 1)) },
+        });
+      }
     }
 
     order.paymentStatus = "cancelled";

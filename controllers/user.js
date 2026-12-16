@@ -3,6 +3,9 @@ const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const Token = require("../models/token");
 const sendEmail = require("../util/mailService");
+const Product = require("../models/product");
+const Order = require("../models/order")
+
 
 const generateToken = (user) => {
   return jwt.sign(

@@ -15,7 +15,7 @@ const userSchema = new mongoose.Schema(
       trim: true,
     },
     phoneNumber: {
-      type: String, 
+      type: String,
       required: true,
       unique: true,
       trim: true,
@@ -37,8 +37,6 @@ const userSchema = new mongoose.Schema(
       storeName: {
         type: String,
         trim: true,
-        default: "",
-        sparse: true,
       },
       storeDescription: {
         type: String,
