@@ -38,6 +38,7 @@ const userSchema = new mongoose.Schema(
         type: String,
         trim: true,
         default: "",
+        sparse: true,
       },
       storeDescription: {
         type: String,

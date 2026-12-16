@@ -265,3 +265,64 @@ exports.resetPassword = async (req, res) => {
       .json({ message: "Something went wrong, please try again." });
   }
 };
+
+exports.getAllSellers = async (req, res) => {
+  try {
+    const sellers = await User.find({ role: "seller" })
+      .select("-password")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const sellerIds = sellers.map((s) => s._id);
+
+    // Aggregate product counts per seller
+    const productCounts = await Product.aggregate([
+      { $match: { seller: {$in: sellerIds } } },
+      { $group: { _id: "$seller", count: { $sum: 1 } } },
+    ]);
+    const productMap = Object.fromEntries(
+      productCounts.map((p) => [String(p._id), p.count])
+    );
+
+    // Aggregate order counts & revenue per seller
+    const orderStats = await Order.aggregate([
+      { $unwind: "$items" },
+      { $match: { "items.seller": { $in: sellerIds } } },
+      {
+        $group: {
+          _id: "$items.seller",
+          orders: { $addToSet: "$_id" },
+          revenue: {
+            $sum: {$cond: [
+                { $ne: ["$items.itemStatus", "cancelled"] },
+                { $multiply: ["$items.payablePrice", "$items.purchasedQty"] },
+                0,
+              ],
+            },
+          },
+        },
+      },
+    ]);
+    const orderMap = Object.fromEntries(
+      orderStats.map((o) => [
+        String(o._id),
+        { orderCount: o.orders.length, revenue: o.revenue },
+      ])
+    );
+
+    const enrichedSellers = sellers.map((seller) => {
+      const id = String(seller._id);
+      return {
+        ...seller,
+        productCount: productMap[id] || 0,
+        orderCount: orderMap[id]?.orderCount || 0,
+        totalRevenue: orderMap[id]?.revenue || 0,
+      };
+    });
+
+    return res.status(200).json({ sellers: enrichedSellers });
+  } catch (err) {
+    console.log("Get All Sellers Error:", err);
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+};
